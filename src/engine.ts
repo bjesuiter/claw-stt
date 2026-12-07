@@ -28,7 +28,7 @@ export function createEngine(bin: string, model: string) {
         const result = JSON.parse(output.trim());
         if (typeof result.text !== 'string') throw new Error('Invalid inference result');
         return result.text;
-      } finally { clearTimeout(timer); }
+      } finally { clearTimeout(timer); proc.kill(); await proc.exited; }
     } finally { await rm(dir, {recursive:true, force:true}); }
   };
 }

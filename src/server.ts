@@ -17,7 +17,8 @@ export function createHandler(transcribe: (wav: Uint8Array) => Promise<string>) 
       if (!reader) return new Response('Empty body', {status:400});
       const chunks: Uint8Array[] = [];
       let size = 0;
-      const deadline = setTimeout(() => void reader.cancel(), 15_000);
+      let timedOut = false;
+      const deadline = setTimeout(() => { timedOut = true; void reader.cancel(); }, 15_000);
       try {
         while (true) {
           const {value, done} = await reader.read();
@@ -27,6 +28,7 @@ export function createHandler(transcribe: (wav: Uint8Array) => Promise<string>) 
           chunks.push(value);
         }
       } finally { clearTimeout(deadline); reader.releaseLock(); }
+      if (timedOut) return new Response('Body timeout', {status:408});
       const wav = Buffer.concat(chunks);
       try { validateWav(wav); } catch { return new Response('Invalid WAV (mono PCM16, 16 kHz, max 120s)', {status:400}); }
       try { return Response.json({text:await transcribe(wav)}); }
@@ -43,6 +45,6 @@ if (import.meta.main) {
     if (!await Bun.file(`${model}/${name}`).exists()) throw new Error(`Missing model file: ${name}`);
   }
   if (!await Bun.file(bin).exists()) throw new Error('Missing Sherpa executable');
-  Bun.serve({hostname:'127.0.0.1', port, maxRequestBodySize:MAX_BYTES, idleTimeout:30, fetch:createHandler(createEngine(bin, model))});
+  Bun.serve({hostname:'127.0.0.1', port, maxRequestBodySize:MAX_BYTES, idleTimeout:210, fetch:createHandler(createEngine(bin, model))});
   console.log(`claw-stt listening on 127.0.0.1:${port}`);
 }
