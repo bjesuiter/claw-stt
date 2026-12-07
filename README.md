@@ -108,4 +108,28 @@ explicit client migration.
 New code: MIT (see LICENSE). Third-party software and weights retain their
 own licenses; no third-party implementation is copied here.
 
+## Design decision: Keep pause-first chunking
+
+Keep cutting at a quiet pause near the 120-second limit. Use 1.6 seconds of
+shared audio only when no suitable pause is found. The reason is transcript
+quality at the boundary, not a measured speed advantage.
+
+A small A/B benchmark used two 124-second clips from the same [public-domain
+audiobook](https://archive.org/details/alice_in_wonderland_librivox), three paired
+runs per clip, and the same warmed Parakeet Ultra int8 worker. Only the pause
+search was disabled in the fixed-overlap variant. Times cover processing from
+PCM through transcript stitching, excluding media conversion, HTTP, and model
+startup.
+
+| Clip | Pause-first median | Always-overlap median |
+| --- | ---: | ---: |
+| Pause near the cut | 29.91 s | 29.89 s |
+| No detected pause near the cut | 29.69 s | 29.74 s |
+
+When a pause was found, pause-first avoided both 1.6 seconds of duplicate input
+and a repeated phrase left by fixed overlap in all three runs. Without a
+pause, both variants made the same cut with overlap and left the same repeated
+phrase. This is a boundary-quality example, not a general speed or accuracy
+benchmark.
+
 Agent disclosure: Submitted by Igris 🔥 (AI agent) on JB’s behalf · Initiative: JB-directed
