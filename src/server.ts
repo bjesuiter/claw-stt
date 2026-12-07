@@ -1,7 +1,8 @@
-import { MAX_BYTES, validateWav } from './audio.ts';
+import { AudioTooLong, MAX_BYTES, MAX_SECONDS, validateWav } from './audio.ts';
 import { createEngine } from './engine.ts';
+import { recognize, type Decode } from './recognize.ts';
 
-export function createHandler(transcribe: (wav: Uint8Array) => Promise<string>, isReady = () => true) {
+export function createHandler(decode: Decode, isReady = () => true) {
   let busy = false;
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
@@ -34,8 +35,13 @@ export function createHandler(transcribe: (wav: Uint8Array) => Promise<string>, 
       } finally { clearTimeout(deadline); reader.releaseLock(); }
       if (timedOut) return new Response('Body timeout', {status:408});
       const wav = Buffer.concat(chunks);
-      try { validateWav(wav); } catch { return new Response('Invalid WAV (mono PCM16, 16 kHz, max 120s)', {status:400}); }
-      try { return Response.json({text:await transcribe(wav)}); }
+      let pcm: Buffer;
+      try { pcm = validateWav(wav); }
+      catch (error) {
+        if (error instanceof AudioTooLong) return new Response(error.message, {status:413});
+        return new Response(`Invalid WAV (mono PCM16, 16 kHz, max ${MAX_SECONDS}s)`, {status:400});
+      }
+      try { return Response.json({text:await recognize(wav, pcm, decode)}); }
       catch { return new Response('Transcription failed', {status:502}); }
     } finally { busy = false; }
   };
@@ -50,7 +56,7 @@ if (import.meta.main) {
   }
   const engine = createEngine(model);
   try {
-    const server = Bun.serve({hostname:'127.0.0.1', port, maxRequestBodySize:MAX_BYTES, idleTimeout:210, fetch:createHandler(engine.transcribe, engine.isReady)});
+    const server = Bun.serve({hostname:'127.0.0.1', port, maxRequestBodySize:MAX_BYTES, idleTimeout:210, fetch:createHandler(engine.decode, engine.isReady)});
     let stopping = false;
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       process.once(signal, () => {

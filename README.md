@@ -5,31 +5,40 @@ Sherpa ONNX. No cloud API, no uploaded weights, no OpenClaw dependency.
 
 Created by gpt-6.1-sol
 
-Resident recognizer update implemented by a Codex agent for Igris, at JB’s direction.
+Resident recognizer and long-audio updates implemented by Codex agents for Igris, at JB’s direction.
 
 ## Design and limits
 
 Bun serves HTTP and starts one local worker that loads Parakeet Ultra at startup.
 The worker keeps the recognizer in memory, creates a fresh stream for each
-request, and exchanges audio and text with the server over IPC. It has no network
-listener. If the worker exits or exceeds its inference deadline, the service
+audio chunk, and exchanges audio and recognition results with the server over
+IPC. It has no network listener. If the worker exits or exceeds its inference deadline, the service
 exits so systemd can restart it; it does not start a worker per request.
 
 - Bind is fixed to `127.0.0.1`; default port **6066**, separate from existing STT.
 - `GET /health` returns 200 only after the worker loads the model and decodes a startup
   probe, or 503 while it is unavailable. The busy flag still reports request occupancy.
 - `POST /transcribe`, `Content-Type: audio/wav` → `{"text":"…"}`.
-- Mono 16 kHz PCM16 WAV, at most **120 seconds**, ~3.85 MB.
+- Mono 16 kHz PCM16 WAV, at most **10 minutes** (~19.2 MB). Recordings up to
+  120 seconds go straight to the recognizer. Longer recordings use at most six
+  chunks of at most 120 seconds each.
+- The splitter prefers a sustained low-energy pause in the 10 seconds before
+  each chunk limit. If it finds none, it repeats 1.6 seconds of audio across the
+  cut. The joiner drops matching boundary words only when their timestamps
+  agree inside that shared audio; it keeps uncertain matches and separate
+  repetitions. Low-energy detection is not a speech classifier. The model can
+  miss speech in stretches dominated by silence.
 - One active request, no queue; concurrent calls receive 429.
-- Request body deadline 15 seconds, inference deadline 180 seconds, two CPU threads.
+- Request body deadline 15 seconds; total inference deadline 180 seconds per
+  request; two CPU threads.
 - No server-side audio files or audio/transcript logging. The CLI uses a private
   temporary directory for ffmpeg output and removes it on normal exit.
 - Browser Origin requests are rejected; there is no CORS, authentication or TLS.
   Loopback is not a security boundary against local users. Never reverse-proxy
   this API to a network without adding authentication and resource isolation.
 - The CLI converts formats with ffmpeg, bounds conversion time/output duration,
-  rejects overlong audio rather than silently truncating it. No long-audio
-  segmentation, streaming, timestamps, language selection or retry logic yet.
+  rejects overlong audio rather than silently truncating it. No streaming,
+  public timestamps, language selection or retry logic yet.
 
 ## Requirements
 
@@ -73,7 +82,8 @@ Optional real-speech integration test: set `TEST_WAV` to the upstream
 [English smoke-test sample](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/blob/main/test_wavs/en.wav)
 (convert to mono 16 kHz PCM16 WAV if needed), along with `MODEL_DIR`,
 then run `bun test`. The test checks known words on two requests to the same
-worker and that readiness drops when it stops. Audio is not stored in Git.
+worker and that readiness drops when it stops. It also assembles a long recording
+with speech on both sides of a pause and checks that all repetitions are transcribed. Audio is not stored in Git.
 
 ## Staged user service
 

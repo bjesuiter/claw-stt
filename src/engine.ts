@@ -1,10 +1,11 @@
 import { fileURLToPath } from 'node:url';
+import { type DecodeResult } from './transcript.ts';
 
-type Reply = {type:'ready' | 'error'} | {type:'result'; text:string};
+type Reply = {type:'ready' | 'error'} | {type:'result'; result:DecodeResult};
 
 export function createEngine(model: string) {
   let ready = false;
-  let pending: {resolve: (text: string) => void; reject: (error: Error) => void} | undefined;
+  let pending: {resolve: (result: DecodeResult) => void; reject: (error: Error) => void} | undefined;
   let deadline: ReturnType<typeof setTimeout>;
   const worker = Bun.spawn([process.execPath, fileURLToPath(new URL('./worker.ts', import.meta.url)), model], {
     stdout:'ignore',
@@ -20,7 +21,7 @@ export function createEngine(model: string) {
       if (!request) return;
       pending = undefined;
       clearTimeout(deadline);
-      if (message.type === 'result') request.resolve(message.text);
+      if (message.type === 'result') request.resolve(message.result);
       else request.reject(new Error('Inference failed'));
     },
   });
@@ -45,12 +46,12 @@ export function createEngine(model: string) {
     exited,
     stop,
     isReady: () => ready,
-    transcribe(wav: Uint8Array): Promise<string> {
+    decode(wav: Uint8Array, timeoutMs: number): Promise<DecodeResult> {
       if (!ready || pending) return Promise.reject(new Error('Recognizer unavailable'));
       return new Promise((resolve, reject) => {
         pending = {resolve, reject};
         // Stop the worker on timeout; never accept another job while it may still be decoding.
-        deadline = setTimeout(stop, 180_000);
+        deadline = setTimeout(stop, timeoutMs);
         try { worker.send(wav); }
         catch { void stop(); }
       });
