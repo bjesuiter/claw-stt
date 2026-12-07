@@ -1,10 +1,11 @@
 export const MAX_SECONDS = 120;
 export const MAX_BYTES = 16000 * 2 * MAX_SECONDS + 4096;
 
-export function validateWav(bytes: Uint8Array): void {
-  const b = Buffer.from(bytes);
+export function validateWav(bytes: Uint8Array): Buffer {
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (b.length > MAX_BYTES || b.length < 44 || b.toString('ascii', 0, 4) !== 'RIFF' || b.toString('ascii', 8, 12) !== 'WAVE' || b.readUInt32LE(4) !== b.length - 8) throw new Error('Invalid WAV');
-  let format = false, data = false;
+  let format = false;
+  let data: Buffer | undefined;
   for (let i = 12; i + 8 <= b.length;) {
     const size = b.readUInt32LE(i + 4), end = i + 8 + size;
     if (end > b.length) throw new Error('Truncated WAV');
@@ -15,10 +16,10 @@ export function validateWav(bytes: Uint8Array): void {
     }
     if (tag === 'data') {
       if (data || !format || size === 0 || size % 2 || size > 32000 * MAX_SECONDS) throw new Error('Invalid audio length');
-      data = true;
+      data = b.subarray(i + 8, end);
     }
     i = end + (size % 2);
-    if (i === b.length && format && data) return;
+    if (i === b.length && data) return data;
   }
   throw new Error('Incomplete WAV');
 }

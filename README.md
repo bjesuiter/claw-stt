@@ -5,22 +5,25 @@ Sherpa ONNX. No cloud API, no uploaded weights, no OpenClaw dependency.
 
 Created by gpt-6.1-sol
 
+Resident recognizer update implemented by a Codex agent for Igris, at JB’s direction.
+
 ## Design and limits
 
-Bun owns the HTTP API and CLI client. The server validates WAV input and invokes
-the upstream Sherpa offline executable directly, with no shell or native network
-listener. This keeps the integration small and avoids maintaining a second
-WebSocket protocol. Each request loads the model: expect several seconds of
-cold-start overhead. This is intentionally not a resident model worker.
+Bun serves HTTP and starts one local worker that loads Parakeet Ultra at startup.
+The worker keeps the recognizer in memory, creates a fresh stream for each
+request, and exchanges audio and text with the server over IPC. It has no network
+listener. If the worker exits or exceeds its inference deadline, the service
+exits so systemd can restart it; it does not start a worker per request.
 
 - Bind is fixed to `127.0.0.1`; default port **6066**, separate from existing STT.
-- `GET /health` reports liveness and busy state (not inference readiness).
+- `GET /health` returns 200 only after the worker loads the model and decodes a startup
+  probe, or 503 while it is unavailable. The busy flag still reports request occupancy.
 - `POST /transcribe`, `Content-Type: audio/wav` → `{"text":"…"}`.
 - Mono 16 kHz PCM16 WAV, at most **120 seconds**, ~3.85 MB.
 - One active request, no queue; concurrent calls receive 429.
 - Request body deadline 15 seconds, inference deadline 180 seconds, two CPU threads.
-- No audio/transcript logging. Private temporary audio is removed in `finally`;
-  abrupt termination can leave files until the OS cleans its temporary directory.
+- No server-side audio files or audio/transcript logging. The CLI uses a private
+  temporary directory for ffmpeg output and removes it on normal exit.
 - Browser Origin requests are rejected; there is no CORS, authentication or TLS.
   Loopback is not a security boundary against local users. Never reverse-proxy
   this API to a network without adding authentication and resource isolation.
@@ -30,10 +33,9 @@ cold-start overhead. This is intentionally not a resident model worker.
 
 ## Requirements
 
-Bun 1.4.5, ffmpeg on PATH, Linux x86_64 Sherpa ONNX offline executable.
-Tested with Sherpa **1.13.4** and **1.13.6** static no-TTS builds from
-[upstream releases](https://github.com/k2-fsa/sherpa-onnx/releases).
-Use the executable named `sherpa-onnx-offline` (not the WebSocket server).
+Bun 1.4.5 and ffmpeg on PATH. The lockfile pins the native
+`sherpa-onnx-node` 1.13.6 addon; no standalone Sherpa executable is required.
+The resident worker has been tested on Linux x86_64.
 
 Model: [mldecode/parakeet-ultra-onnx-int8](https://huggingface.co/mldecode/parakeet-ultra-onnx-int8),
 revision `3282a6e32885b431c1543d58c7710e6e3412eac0`.
@@ -61,7 +63,6 @@ ships neither runtime binaries nor models and makes no accuracy guarantee.
 bun install --frozen-lockfile
 bun test
 bun run check
-export SHERPA_BIN=/path/to/sherpa-onnx-offline
 export MODEL_DIR=/path/to/parakeet-ultra-int8
 bun start
 # separate terminal:
@@ -70,14 +71,15 @@ bun src/client.ts /path/to/audio.ogg
 
 Optional real-speech integration test: set `TEST_WAV` to the upstream
 [English smoke-test sample](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/blob/main/test_wavs/en.wav)
-(convert to mono 16 kHz PCM16 WAV if needed), along with `SHERPA_BIN` and
-`MODEL_DIR`, then run `bun test`. The test checks two known words, not just HTTP
-success. Audio is not stored in Git.
+(convert to mono 16 kHz PCM16 WAV if needed), along with `MODEL_DIR`,
+then run `bun test`. The test checks known words on two requests to the same
+worker and that readiness drops when it stops. Audio is not stored in Git.
 
 ## Staged user service
 
 Check out at `~/Develop/bjesuiter/claw-stt`. Create `~/.config/claw-stt/env`
-(mode 600) with `SHERPA_BIN`, `MODEL_DIR` and `PORT=6066`. Copy
+(mode 600) with `MODEL_DIR` and `PORT=6066`. Run `bun install --frozen-lockfile`
+before starting or upgrading the unit. Remove the obsolete `SHERPA_BIN` setting. Copy
 `deploy/claw-stt.service` to `~/.config/systemd/user/`, then reload user units.
 The unit limits memory to 2 GiB and tasks to 64; verify available RAM first.
 Start/enable only under your host's maintenance policy. The template assumes
@@ -87,7 +89,9 @@ Do **not** disable or replace existing STT until inference, service health and
 client integration have been verified. This project does not modify OpenClaw,
 Telegram or another STT service. For OpenClaw, a later approved cutover can use
 `bun /path/to/claw-stt/src/client.ts <attachment-path>`; that is not performed
-by installation. Keep old service/config intact for rollback.
+by installation. Keep old service/config intact for rollback. The HTTP API is unchanged;
+clients using Sherpa’s WebSocket protocol need the original service or an
+explicit client migration.
 
 ## License
 

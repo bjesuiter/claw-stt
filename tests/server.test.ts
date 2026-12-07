@@ -45,3 +45,16 @@ test('reject stereo, wrong rate, long, empty and truncated WAV', () => {
   expect(() => validateWav(wav().subarray(0, 40))).toThrow();
   expect(() => validateWav(wav())).not.toThrow();
 });
+test('loading backend reports unavailable without accepting audio', async () => {
+  let calls = 0;
+  let ready = false;
+  const handle = createHandler(async () => { calls++; return 'speech'; }, () => ready);
+  const health = () => handle(new Request('http://127.0.0.1/health'));
+  expect((await health()).status).toBe(503);
+  expect((await handle(request())).status).toBe(503);
+  expect(calls).toBe(0);
+  ready = true;
+  expect((await health()).status).toBe(200);
+  expect(await (await handle(request())).json()).toEqual({text:'speech'});
+  expect(calls).toBe(1);
+});

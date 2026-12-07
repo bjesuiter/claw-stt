@@ -1,34 +1,59 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export function createEngine(bin: string, model: string) {
-  return async (wav: Uint8Array): Promise<string> => {
-    const dir = await mkdtemp(join(tmpdir(), 'claw-stt-'));
-    try {
-      const file = join(dir, 'input.wav');
-      await Bun.write(file, wav);
-      const proc = Bun.spawn([bin, `--tokens=${model}/tokens.txt`, `--encoder=${model}/encoder.int8.onnx`, `--decoder=${model}/decoder.int8.onnx`, `--joiner=${model}/joiner.int8.onnx`, '--model-type=nemo_transducer', '--num-threads=2', '--print-args=false', file], {stdout:'pipe', stderr:'ignore'});
-      const timer = setTimeout(() => proc.kill('SIGKILL'), 180_000);
-      try {
-        const reader = proc.stdout.getReader();
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        try {
-          while (true) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            size += value.length;
-            if (size > 1_000_000) { proc.kill('SIGKILL'); throw new Error('Output too large'); }
-            chunks.push(value);
-          }
-        } finally { reader.releaseLock(); }
-        const output = Buffer.concat(chunks).toString();
-        if (await proc.exited !== 0 || output.length > 1_000_000) throw new Error('Inference failed');
-        const result = JSON.parse(output.trim());
-        if (typeof result.text !== 'string') throw new Error('Invalid inference result');
-        return result.text;
-      } finally { clearTimeout(timer); proc.kill(); await proc.exited; }
-    } finally { await rm(dir, {recursive:true, force:true}); }
+type Reply = {type:'ready' | 'error'} | {type:'result'; text:string};
+
+export function createEngine(model: string) {
+  let ready = false;
+  let pending: {resolve: (text: string) => void; reject: (error: Error) => void} | undefined;
+  let deadline: ReturnType<typeof setTimeout>;
+  const worker = Bun.spawn([process.execPath, fileURLToPath(new URL('./worker.ts', import.meta.url)), model], {
+    stdout:'ignore',
+    stderr:'ignore',
+    serialization:'advanced',
+    ipc(message: Reply) {
+      if (message.type === 'ready') {
+        clearTimeout(deadline);
+        ready = true;
+        return;
+      }
+      const request = pending;
+      if (!request) return;
+      pending = undefined;
+      clearTimeout(deadline);
+      if (message.type === 'result') request.resolve(message.text);
+      else request.reject(new Error('Inference failed'));
+    },
+  });
+  const exited = worker.exited.then(code => {
+    ready = false;
+    clearTimeout(deadline);
+    pending?.reject(new Error('Recognizer stopped'));
+    pending = undefined;
+    return code;
+  });
+
+  function stop() {
+    ready = false;
+    worker.kill('SIGKILL');
+    return exited;
+  }
+
+  deadline = setTimeout(stop, 60_000);
+
+  return {
+    pid: worker.pid,
+    exited,
+    stop,
+    isReady: () => ready,
+    transcribe(wav: Uint8Array): Promise<string> {
+      if (!ready || pending) return Promise.reject(new Error('Recognizer unavailable'));
+      return new Promise((resolve, reject) => {
+        pending = {resolve, reject};
+        // Stop the worker on timeout; never accept another job while it may still be decoding.
+        deadline = setTimeout(stop, 180_000);
+        try { worker.send(wav); }
+        catch { void stop(); }
+      });
+    },
   };
 }
